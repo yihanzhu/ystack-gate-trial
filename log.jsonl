@@ -18,3 +18,4 @@
 {"time": 1797943493, "pr": 18, "head": "6cc1606b12a77f28cfc32faba1c600455e69f486", "base": "0fafb5137e0747d3208d6f4c88d2bcbccb43bcab", "result": "clean", "reasons": ""}
 {"time": 1797943588, "pr": 19, "head": "c0b44714a83bea22b4b5ffeed0e605147e5a106d", "base": "6cc1606b12a77f28cfc32faba1c600455e69f486", "result": "started", "reasons": ""}
 {"time": 1797943626, "pr": 19, "head": "c0b44714a83bea22b4b5ffeed0e605147e5a106d", "base": "6cc1606b12a77f28cfc32faba1c600455e69f486", "result": "clean", "reasons": ""}
+{"time": 1797963525, "pr": 20, "head": "e33c84bfcde142ef2937ef68ff4af68e928c4516", "base": "c0b44714a83bea22b4b5ffeed0e605147e5a106d", "result": "owner", "reasons": ""}
