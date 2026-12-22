@@ -34,3 +34,6 @@ class TipTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(main(args), 0)
             self.assertEqual(out.getvalue().splitlines()[-1], last)
+
+    def test_negative_percent(self):
+        self.assertEqual(main(["10", "-1"]), 2)
