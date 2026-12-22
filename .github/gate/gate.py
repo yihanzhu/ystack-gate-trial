@@ -50,6 +50,7 @@ MAX_REVIEWS_PER_DAY = 40
 MAX_REASONS = 2000  # Characters of a review that the log keeps.
 MAX_TRIES = 3  # Reviews of one commit that did not end.
 ERROR_PAUSE = 3600  # Seconds before the next try. It doubles for the third.
+DOWN_PAUSE = 1800  # Seconds before any new review, after the reviewer did not work at all.
 MAX_VERDICT = 60_000  # Characters. A job cannot start with a much longer value.
 
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -63,6 +64,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 class Stop(Exception):
     """The gate cannot go on. Nothing merges."""
+
+
+class Down(Stop):
+    """The model gave no answer to anybody: the sign-in, the usage limit or the service failed."""
 
 
 class Refused(Exception):
@@ -192,12 +197,14 @@ BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uff
 def odd_character(text, allowed=""):
     """Finds a character that a reader does not see: it can hide code, data or an order."""
     for i, c in enumerate(text):
+        if c == "\r" and text[i + 1:i + 2] != "\n":
+            return "U+000D"  # Python and YAML start a new line here, but a page in a browser does not.
         if c in allowed or not (c == "\ufe0f" or BLANK.match(c) or unicodedata.category(c) in
                                 ("Cf", "Cc", "Zl", "Zp", "Co", "Cn", "Cs")):
             continue
         # In text, these two join the parts of an emoji, and "1", U+FE0F, U+20E3 is a keycap.
         before, after = text[i - 1:i], text[i + 1:i + 2]
-        emoji = before in ("\u203c", "\u2049") or (
+        emoji = (before and before in "\u203c\u2049\u2139\u3030\u303d") or (
             before > "\x7f" and unicodedata.category(before) in ("So", "Sk", "Sm"))
         if allowed and ((c in "\u200d\ufe0f" and emoji) or (c == "\u200d" and before == "\ufe0f")
                         or (c == "\ufe0f" and before and before in "#*0123456789" and after == "\u20e3")):
@@ -283,7 +290,7 @@ def check_ci(head):
             if r["head_sha"] == head and r["event"] == "push" and r["path"] == CI
             and (r.get("head_repository") or {}).get("full_name") == REPO]
     if not runs:
-        raise Waiting("CI has no run for this commit yet")
+        raise Waiting("CI has no run for this commit; when none starts, push a new commit")
     newest = max(runs, key=lambda r: r["id"])
     if newest["status"] != "completed":
         raise Waiting("CI still runs")
@@ -308,16 +315,24 @@ def check_log(log, number, head, now):
         raise Refused("the review found problems in this commit")
     if ended & {"late", "clean", "owner"}:
         raise Refused("the PR or main changed during the review; push a new commit")
+    # A reviewer that is down is not the fault of a PR: all of them wait, and no try counts.
+    # Another PR then goes first, because the pause of one commit is longer.
+    down = [e for e in log if e["result"] == "down"]
+    if down and now - down[-1]["time"] < DOWN_PAUSE:
+        raise Waiting("the reviewer does not work now; the gate tries again later")
     # The gate also counts reviews that a cancelled run or a failed reviewer never ended.
     # Other PRs go on. The pause doubles, so that one commit cannot use up the reviewer.
     starts = [e["time"] for e in log if e["result"] == "started" and e["head"] == head]
-    if len(starts) >= MAX_TRIES:
-        raise Refused(f"{MAX_TRIES} reviews of this commit did not end; push a new commit")
-    if starts and now - starts[-1] < ERROR_PAUSE * 2 ** (len(starts) - 1):
+    tries = len(starts) - sum(e["head"] == head for e in down)
+    if tries >= MAX_TRIES:
+        why = [e["reasons"] for e in log if e["head"] == head and e["result"] == "error"][-1:]
+        raise Refused(" ".join([f"{MAX_TRIES} reviews of this commit did not end; push a new commit.", *why]))
+    if starts and now - starts[-1] < ERROR_PAUSE * 2 ** max(tries - 1, 0):
         raise Waiting("the last review did not end; the gate tries again later")
     if sum(e["pr"] == number and e["result"] == "blocked" for e in log) >= MAX_BLOCKED:
         raise Refused(f"the PR is stuck: {MAX_BLOCKED} reviews found problems")
-    if sum(e["result"] == "started" and now - e["time"] < 86400 for e in log) >= MAX_REVIEWS_PER_DAY:
+    today = [e["result"] for e in log if now - e["time"] < 86400]
+    if today.count("started") - today.count("down") >= MAX_REVIEWS_PER_DAY:
         raise Waiting("the gate used its reviews for today")
 
 
@@ -417,7 +432,12 @@ def run_reviewer(text):
     except ValueError:
         raise Stop(f"the reviewer gave no JSON (exit {done.returncode})") from None
     if done.returncode or answer.get("is_error") is not False:
-        raise Stop(f"the reviewer failed (exit {done.returncode})")
+        status, why = answer.get("api_error_status"), str(answer.get("result"))[:300]
+        # A PR can cause all other failures, for example with a text that the model refuses.
+        if status in (401, 403, 429) or (status or 0) >= 500 or answer.get("api_error") in (
+                "connection_failed", "overloaded", "rate_limited", "server_error"):
+            raise Down(why)
+        raise Stop(f"the reviewer failed (exit {done.returncode}): {why}")
     if not isinstance(answer.get("structured_output"), dict):
         raise Stop("the reviewer gave no answer in the right form")
     return answer["structured_output"]
@@ -527,9 +547,15 @@ def review(number, head, base):
     commit = check_shape(head, base)
     files = read_files(base, head)
     check_files(files)
-    verdict = json.dumps(run_reviewer(review_input(number, head, base, files, commit)))
-    if len(verdict) > MAX_VERDICT:
-        raise Stop("the answer is too long")
+    try:
+        verdict = json.dumps({"answer": run_reviewer(review_input(number, head, base, files, commit))})
+        if len(verdict) > MAX_VERDICT:
+            raise Stop("the answer is too long")
+    except (Stop, subprocess.TimeoutExpired) as e:
+        # The next job writes the cause in the log.
+        why = "the reviewer took too long" if isinstance(e, subprocess.TimeoutExpired) else str(e)
+        output(verdict=json.dumps({"down" if isinstance(e, Down) else "error": why}))
+        raise Stop(why) from None
     say(f"PR {number}: the reviewer answered")
     output(verdict=verdict)
 
@@ -563,11 +589,12 @@ def land(number, head, base):
     fetch(head, depth=2)
     fetch(base)
     files = read_files(base, head)
-    try:
-        verdict = json.loads(os.environ.get("VERDICT") or "null")
-    except ValueError:
-        verdict = None
-    result, reasons = judge(verdict, head, base, files)
+    verdict = json.loads(os.environ.get("VERDICT") or '{"error": "the review job gave no answer"}')
+    result = next((name for name in ("down", "error") if name in verdict), None)
+    if result:
+        reasons = [verdict[result]]
+    else:
+        result, reasons = judge(verdict["answer"], head, base, files)
     if result == "clean":
         try:
             live_checks(number, head, base)
@@ -584,25 +611,29 @@ def land(number, head, base):
             result, reasons = "late", [f"The review is clean, but main did not take the change: {e}"]
     record(number, head, base, result, reasons)
     say("\n".join([f"PR {number}: {result}", *reasons]))
-    report(head, "error" if result == "error" else "failure",
+    report(head, "error" if result in ("down", "error") else "failure",
            {"blocked": "The review found problems. A comment lists them.",
-            "late": "The PR or main changed during the review. Push a new commit."}.get(
-                result, "The review did not end. The gate tries again later."))
-    if result != "error":
+            "late": "The PR or main changed during the review. Push a new commit.",
+            "down": f"The reviewer does not work now. The gate tries again later. {reasons[0]}",
+            "error": f"The review did not end. The gate tries again later. {reasons[0]}"}[result])
+    if result in ("blocked", "late"):
         comment(number, head, reasons)
 
 
-def warnings(head, files):
+def warnings(base, head, files):
     """Names what the owner does not see on the page of the change. The owner decides."""
+    diff = git("diff-tree", "-r", "-p", "--no-renames", base, head)
+    if len(files) > 300 or len(diff) > 1_000_000 or diff.count(b"\n") > 20_000:
+        yield "WARNING: GitHub does not show all of a change of this size. Ask for a smaller one."
     texts = [("the commit message", git("cat-file", "commit", head))]
     for f in files:
         if f["mode"] in ("100644", "100755") and int(git("cat-file", "-s", f["blob"])) <= MAX_INPUT_BYTES:
-            texts.append((f["path"], git("cat-file", "blob", f["blob"])))
+            texts.append((json.dumps(f["path"]), git("cat-file", "blob", f["blob"])))
         elif f["status"] != "D":
-            yield f"WARNING: {f['path']} is large, a link or a submodule"
+            yield f"WARNING: {json.dumps(f['path'])} is large, or it is no normal file"
     for name, data in texts:
         try:
-            odd = odd_character(name) or odd_character(data.decode("utf-8"), allowed="\n\t\r")
+            odd = odd_character(data.decode("utf-8"), allowed="\n\t\r")
         except UnicodeDecodeError:
             odd = "bytes that are not text"
         if odd:
@@ -614,10 +645,14 @@ def owner_show(number):
     pr = api(f"/repos/{REPO}/pulls/{number}")
     head = check_pr(pr)
     files = live_checks(number, head, base, full=False)
+    # Git also lists each folder of a changed file. Only a folder with no such file says something.
+    files = [f for f in files if f["mode"] != "040000"
+             or not any(g["path"].startswith(f["path"] + "/") for g in files)]
+    files.sort(key=lambda f: not is_protected(f["path"]))
     lines = [f"PR {number}, commit {head}, on main {base}",
              f"Read all of it: https://github.com/{REPO}/compare/{base}...{head}"]
     lines += [f"{f['status']} {f['mode']} {json.dumps(f['path'])}" for f in files]
-    lines += warnings(head, files)
+    lines += warnings(base, head, files)
     say("\n".join(lines))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
         f.write(f"[Read the exact change](https://github.com/{REPO}/compare/{base}...{head})\n\n"
