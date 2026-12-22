@@ -1,5 +1,12 @@
 import sys
-from decimal import Decimal, ROUND_HALF_UP, ROUND_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_UP
+
+
+def number(text, name):
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        raise ValueError(f"{name} must be a number, not {text!r}") from None
 
 
 def tip(amount, percent):
@@ -24,7 +31,8 @@ def main(args):
                 raise ValueError("--split needs a number")
             people = int(args[at + 1])
             args = args[:at] + args[at + 2:]
-        amount, percent = (Decimal(a) for a in args)
+        amount = number(args[0], "amount")
+        percent = number(args[1], "percent")
         t = tip(amount, percent)
         if people is not None:
             each = share((amount + t).quantize(Decimal("0.01"), ROUND_HALF_UP), people)
