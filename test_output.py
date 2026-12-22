@@ -19,3 +19,9 @@ class OutputTest(unittest.TestCase):
                     err.getvalue(),
                     "error: give one amount and one percent: tip.py AMOUNT PERCENT [--split N]\n",
                 )
+
+    def test_not_a_number(self):
+        for args, text in ((["ten", "15"], "ten"), (["10", "nan"], "nan"), (["inf", "15"], "inf")):
+            with self.subTest(args), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(args), 2)
+                self.assertEqual(err.getvalue(), f"error: not a number: {text}\n")

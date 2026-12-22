@@ -15,6 +15,16 @@ def share(total, people):
     return (total / people).quantize(Decimal("0.01"), ROUND_UP)
 
 
+def number(text):
+    try:
+        value = Decimal(text)
+    except ArithmeticError:
+        value = None
+    if value is None or not value.is_finite():
+        raise ValueError(f"not a number: {text}")
+    return value
+
+
 def main(args):
     try:
         people = None
@@ -26,7 +36,7 @@ def main(args):
             args = args[:at] + args[at + 2:]
         if len(args) != 2:
             raise ValueError("give one amount and one percent: tip.py AMOUNT PERCENT [--split N]")
-        amount, percent = (Decimal(a) for a in args)
+        amount, percent = (number(a) for a in args)
         t = tip(amount, percent)
         if people is not None:
             each = share((amount + t).quantize(Decimal("0.01"), ROUND_HALF_UP), people)
