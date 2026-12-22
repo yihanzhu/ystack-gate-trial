@@ -10,3 +10,12 @@ class OutputTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main(["10", "15"]), 0)
         self.assertEqual(out.getvalue(), "tip 1.50 total 11.50\n")
+
+    def test_wrong_number_of_arguments(self):
+        for args in ([], ["10"], ["10", "15", "20"], ["10", "--split", "2"]):
+            with self.subTest(args), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(args), 2)
+                self.assertEqual(
+                    err.getvalue(),
+                    "error: give one amount and one percent: tip.py AMOUNT PERCENT [--split N]\n",
+                )
