@@ -25,3 +25,9 @@ class OutputTest(unittest.TestCase):
             with self.subTest(args), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(main(args), 2)
                 self.assertEqual(err.getvalue(), f"error: not a number: {text}\n")
+
+    def test_split_is_not_a_whole_number(self):
+        for text in ("two", "2.5"):
+            with self.subTest(text), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["10", "15", "--split", text]), 2)
+                self.assertEqual(err.getvalue(), f"error: --split needs a whole number: {text}\n")

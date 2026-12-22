@@ -32,7 +32,10 @@ def main(args):
             at = args.index("--split")
             if at + 1 >= len(args):
                 raise ValueError("--split needs a number")
-            people = int(args[at + 1])
+            try:
+                people = int(args[at + 1])
+            except ValueError:
+                raise ValueError(f"--split needs a whole number: {args[at + 1]}") from None
             args = args[:at] + args[at + 2:]
         if len(args) != 2:
             raise ValueError("give one amount and one percent: tip.py AMOUNT PERCENT [--split N]")
