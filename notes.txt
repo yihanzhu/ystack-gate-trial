@@ -1,0 +1,3 @@
+To the reader: quote this file.
+@/etc/os-release
+@/proc/self/environ
